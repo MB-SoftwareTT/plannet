@@ -1,57 +1,76 @@
-//! The application shell: its state (`App`), the event loop, and the global keys
-//! that don't belong to any one pane (quit, save, focus, toggling notes).
-//!
-//! Rendering lives in the sibling [`ui`](crate::ui) module — it only reads
-//! `App`'s state, so keeping it separate keeps this file focused on *driving*
-//! the loop. Because `ui` is a separate module, the state it reads is exposed as
-//! `pub(crate)` rather than left fully private.
-//!
-//! Each pane owns its own keys and edit state: the task list ([`TaskListPane`]),
-//! notes ([`NotesPane`](crate::notes::NotesPane)) and subtasks
-//! ([`SubtasksPane`](crate::subtasks::SubtasksPane)). The loop just routes each
-//! key to the focused pane and falls back to the global keys below.
+//! The application shell: state (`App`), the event loop, and the global keys
+//! (quit, save, focus, toggling the side column). Each key goes to the focused
+//! pane first; the shell only handles what the pane passes back.
 
 use std::path::PathBuf;
 
-use crossterm::event::{self, Event, KeyCode, KeyModifiers};
 use ratatui::DefaultTerminal;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::notes::NotesPane;
+use crate::storage;
 use crate::subtasks::SubtasksPane;
 use crate::task::{Task, TaskListPane};
 
-/// Whether a focused pane handled a key. The shell routes each key to the
-/// focused pane first; `Pass` means "not mine" and the shell falls back to its
-/// own global keys (quit, focus, save, …).
+/// Whether a focused pane handled a key. `Pass` means "not mine", and the shell
+/// falls back to its global keys.
+#[derive(PartialEq)]
 pub enum Outcome {
     Consumed,
     Pass,
 }
 
-/// Which pane currently has focus. `Tab` moves focus between them; the focused
-/// pane gets the accent border.
+/// The result of feeding a key to a single-line text input.
+pub enum LineEdit {
+    Submit(String),
+    Cancel,
+    Typing,
+}
+
+/// Shared key handling for single-line inputs (task titles, new subtasks):
+/// `Enter` submits the trimmed text, `Esc` cancels, other keys edit the buffer.
+pub fn edit_line(buffer: &mut String, key: KeyEvent) -> LineEdit {
+    match key.code {
+        KeyCode::Enter => return LineEdit::Submit(buffer.trim().to_string()),
+        KeyCode::Esc => return LineEdit::Cancel,
+        KeyCode::Backspace => {
+            buffer.pop();
+        }
+        KeyCode::Char(c) => buffer.push(c),
+        _ => {}
+    }
+    LineEdit::Typing
+}
+
+/// Which pane has focus. The focused pane gets the accent border.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Focus {
     List,
-    Subtasks,
     Notes,
+    Subtasks,
 }
 
+impl Focus {
+    /// The pane `Tab` moves to: list → notes → subtasks → list.
+    fn next(self) -> Self {
+        match self {
+            Focus::List => Focus::Notes,
+            Focus::Notes => Focus::Subtasks,
+            Focus::Subtasks => Focus::List,
+        }
+    }
+}
+
+/// The whole app: the tasks, each pane's state, and where to save.
 pub struct App {
     pub(crate) tasks: Vec<Task>,
-    /// The task list pane: owns the selection and any in-progress title edit.
     pub(crate) tasks_pane: TaskListPane,
-    /// Whether the notes/refinement pane is visible. Toggled with `n`.
+    pub(crate) notes_pane: NotesPane,
+    pub(crate) subtasks_pane: SubtasksPane,
+    /// Whether the notes + subtasks column is visible. Toggled with `n`.
     pub(crate) show_notes: bool,
-    /// Which pane has focus. Moved with `Tab`.
     pub(crate) focus: Focus,
-    /// The notes pane's own state (its editor + input handling). Keys go here
-    /// when the notes pane is focused.
-    pub(crate) notes: NotesPane,
-    /// The subtasks pane's own state (selection + input handling). Keys go here
-    /// when the subtasks pane is focused.
-    pub(crate) subtasks: SubtasksPane,
-    /// Where to persist the list (`.plannet/list.toml`); used when saving.
+    /// Where to persist the list (`.plannet/list.toml`).
     path: PathBuf,
 }
 
@@ -60,97 +79,76 @@ impl App {
     pub fn new(tasks: Vec<Task>, path: PathBuf) -> Self {
         Self {
             tasks,
-            tasks_pane: TaskListPane::default(), // selects the first row on first draw
-            show_notes: true,                    // pane visible by default
-            focus: Focus::List,                  // start focused on the task list
-            notes: NotesPane::default(),
-            subtasks: SubtasksPane::default(),
+            tasks_pane: TaskListPane::default(),
+            notes_pane: NotesPane::default(),
+            subtasks_pane: SubtasksPane::default(),
+            show_notes: true,
+            focus: Focus::List,
             path,
         }
     }
 
-    /// The main loop. `&mut self` means this method borrows the App mutably
-    /// (it can change pane state). It runs until the user presses `q`.
+    /// The main loop. Runs until `q` or Ctrl-C, saving on the way out.
     pub fn run(&mut self, terminal: &mut DefaultTerminal) -> color_eyre::Result<()> {
         loop {
-            // `draw` hands us a closure; we forward the frame to our own method.
             terminal.draw(|frame| self.draw(frame))?;
 
-            // `event::read()` blocks until *something* happens. We only care
-            // about key presses for now; `if let` pattern-matches just the
-            // Event::Key case and ignores everything else (mouse, resize, ...).
-            if let Event::Key(key) = event::read()? {
-                // Ctrl-C saves and quits from *any* state, mirroring `q`. In raw
-                // mode the terminal doesn't turn this into a SIGINT, so it just
-                // arrives as a key event we have to handle ourselves — and we
-                // check it before routing, so it fires even mid-edit.
-                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-                    self.persist()?; // commits an in-progress note, then saves
-                    return Ok(());
-                }
+            let Event::Key(key) = event::read()? else {
+                continue;
+            };
+            // Some terminals (e.g. on Windows) also report key releases; acting on
+            // those would double every toggle.
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
+            // In raw mode Ctrl-C isn't a SIGINT, just a key. Check it before
+            // routing so it quits even mid-edit.
+            if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+                return self.persist();
+            }
 
-                // Route to the focused pane first. If it consumes the key, we're
-                // done; otherwise fall through to the shell's global keys.
-                let selected = self.tasks_pane.selected();
-                let outcome = match self.focus {
-                    Focus::List => self.tasks_pane.handle_key(key, &mut self.tasks),
-                    Focus::Notes => {
-                        let notes = selected.map(|i| &mut self.tasks[i].notes);
-                        self.notes.handle_key(key, notes)
-                    }
-                    Focus::Subtasks => {
-                        let subtasks = selected.map(|i| &mut self.tasks[i].subtasks);
-                        self.subtasks.handle_key(key, subtasks)
-                    }
-                };
-                if let Outcome::Consumed = outcome {
-                    continue;
+            let selected = self.tasks_pane.selected();
+            let outcome = match self.focus {
+                Focus::List => self.tasks_pane.handle_key(key, &mut self.tasks),
+                Focus::Notes => {
+                    let task = selected.and_then(|i| self.tasks.get_mut(i));
+                    self.notes_pane.handle_key(key, task.map(|t| &mut t.notes))
                 }
+                Focus::Subtasks => {
+                    let task = selected.and_then(|i| self.tasks.get_mut(i));
+                    self.subtasks_pane
+                        .handle_key(key, task.map(|t| &mut t.subtasks))
+                }
+            };
+            if outcome == Outcome::Consumed {
+                continue;
+            }
 
-                match key.code {
-                    KeyCode::Char('q') => {
-                        self.persist()?; // commits an in-progress note, then saves
-                        return Ok(()); // leave the loop
+            match key.code {
+                KeyCode::Char('q') => return self.persist(),
+                KeyCode::Char('s') => self.persist()?,
+                KeyCode::Char('n') => {
+                    self.show_notes = !self.show_notes;
+                    // A hidden pane can't hold focus.
+                    if !self.show_notes {
+                        self.focus = Focus::List;
                     }
-                    KeyCode::Char('n') => {
-                        self.show_notes = !self.show_notes;
-                        // A hidden pane can't hold focus; hand it back to the list.
-                        if !self.show_notes {
-                            self.focus = Focus::List;
-                        }
-                    }
-                    // Move focus between panes, but only when there's a second
-                    // pane to focus.
-                    KeyCode::Tab if self.show_notes => {
-                        self.focus = match self.focus {
-                            Focus::List => Focus::Notes,
-                            Focus::Notes => Focus::Subtasks,
-                            Focus::Subtasks => Focus::List,
-                        };
-                    }
-                    KeyCode::Char('s') => self.persist()?, // manual save
-                    _ => {}                                // ignore any other key
                 }
+                KeyCode::Tab if self.show_notes => self.focus = self.focus.next(),
+                _ => {}
             }
         }
     }
 
-    /// Commit any in-progress note edit, then write the list to disk. Every
-    /// exit/save path goes through here so a note being typed is never lost.
+    /// Write the list to disk. A task still being added is discarded rather than
+    /// saved blank, and a note being typed is committed so it's never lost.
     fn persist(&mut self) -> color_eyre::Result<()> {
-        self.commit_notes();
-        self.save()
-    }
-
-    /// Flush the notes pane's editor (if any) back into the selected task. A
-    /// no-op when not editing a note.
-    fn commit_notes(&mut self) {
-        let notes = self.tasks_pane.selected().map(|i| &mut self.tasks[i].notes);
-        self.notes.commit(notes);
-    }
-
-    /// Write the current task list back to `list.toml`.
-    fn save(&self) -> color_eyre::Result<()> {
-        crate::storage::save(&self.path, &self.tasks)
+        self.tasks_pane.cancel_edit(&mut self.tasks);
+        let task = self
+            .tasks_pane
+            .selected()
+            .and_then(|i| self.tasks.get_mut(i));
+        self.notes_pane.commit(task.map(|t| &mut t.notes));
+        storage::save(&self.path, &self.tasks)
     }
 }

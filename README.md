@@ -1,99 +1,56 @@
 # plannet
 
-A small terminal task manager built with [Ratatui]. Tasks are stored as TOML in a
-per-folder `.plannet/list.toml`, like `.git` is per-repo.
+A small terminal task manager built with [Ratatui]. Each folder gets its own
+task list in `.plannet/list.toml`, like `.git` per repo.
 
-## For users
-
-### Install & run
+## Usage
 
 ```bash
-plannet init   # create .plannet/list.toml in the current directory
-plannet        # open the TUI (or prompts you to run init first)
+plannet init      # create .plannet/list.toml in the current directory
+plannet           # open the TUI
+plannet version   # print the version
 ```
 
-Each folder has its own task list. Run `init` once per folder; running `plannet`
-without a list tells you to do so.
+The task list is on the left; the selected task's notes and subtasks are on the
+right.
 
-### Layout
+| Key              | Action                                              |
+| ---------------- | --------------------------------------------------- |
+| `↑`/`k`, `↓`/`j` | move selection (tasks, subtasks)                    |
+| `space`          | toggle done (tasks, subtasks)                       |
+| `a`              | add a task or subtask                               |
+| `e`              | edit the selected task's title                      |
+| `i` / `enter`    | edit notes                                          |
+| `tab`            | cycle focus: tasks → notes → subtasks               |
+| `n`              | show/hide notes + subtasks                          |
+| `s`              | save                                                |
+| `q` / `ctrl-c`   | save and quit (`ctrl-c` works mid-edit)             |
 
-The task list is on the left. The side column on the right shows the selected
-task's **notes** (free-form refinement text) above its **subtasks** (a
-checklist). Press `n` to hide or show the side column and `tab` to move focus
-between panes.
+While typing a title, `enter` saves and `esc` cancels. In notes, `enter` adds a
+newline and `esc` saves. To delete a task, clear its title and press `enter`.
 
-### Keys
-
-Global (when not typing):
-
-| Key      | Action                                   |
-| -------- | ---------------------------------------- |
-| `tab`    | cycle focus: tasks → notes → subtasks    |
-| `n`      | show/hide the notes + subtasks column    |
-| `s`      | save                                     |
-| `q`      | save and quit                            |
-| `ctrl-c` | save and quit (works even while editing) |
-
-Task list:
-
-| Key              | Action              |
-| ---------------- | ------------------- |
-| `↑`/`k`, `↓`/`j` | move selection      |
-| `space`          | toggle done         |
-| `a`              | add a task          |
-| `e`              | edit selected title |
-
-Notes:
-
-| Key           | Action                      |
-| ------------- | --------------------------- |
-| `i` / `enter` | start editing               |
-| `esc`         | finish editing (keeps text) |
-
-Subtasks:
-
-| Key              | Action          |
-| ---------------- | --------------- |
-| `↑`/`k`, `↓`/`j` | move selection  |
-| `space`          | toggle done     |
-| `a`              | add a subtask   |
-
-Changes are saved on quit; `s` saves manually mid-session. When typing a task or
-subtask title, `enter` saves it and `esc` cancels. In notes, `enter` inserts a
-newline and `esc` saves.
-
-## For developers
-
-### Build & run from source
+## Development
 
 ```bash
-cargo run -- init   # run the binary with the `init` subcommand
-cargo run           # open the TUI
-cargo build --release   # optimized binary at target/release/plannet
-cargo test          # run the test suite
+cargo run -- init   # run in a scratch dir: it creates a real .plannet/
+cargo run
+cargo test
 ```
 
-Tip: `cargo run` opens the TUI in the current directory and will create a real
-`.plannet/` here — `cd` into a scratch dir to avoid that.
+| File              | Responsibility                                |
+| ----------------- | --------------------------------------------- |
+| `src/main.rs`     | CLI and command dispatch                      |
+| `src/app.rs`      | app state, event loop, focus, global keys     |
+| `src/ui.rs`       | layout and shared pane styling                |
+| `src/task.rs`     | `Task` model and task list pane               |
+| `src/notes.rs`    | `Notes` model and notes pane                  |
+| `src/subtasks.rs` | `Subtask` model and subtasks pane             |
+| `src/storage.rs`  | loading/saving `.plannet/list.toml`           |
 
-### Layout
+Each pane handles its own keys and rendering; `app.rs` sends each key to the
+focused pane first, then falls back to the global keys.
 
-| File              | Responsibility                                          |
-| ----------------- | ------------------------------------------------------- |
-| `src/main.rs`     | CLI parsing (clap) and command dispatch                 |
-| `src/app.rs`      | app state, event loop, focus, and global keys           |
-| `src/ui.rs`       | top-level layout: where each pane is drawn              |
-| `src/task.rs`     | the `Task` model and the task list pane                 |
-| `src/notes.rs`    | the `Notes` model and the notes pane                    |
-| `src/subtasks.rs` | the `Subtask` model and the subtasks pane               |
-| `src/storage.rs`  | loading/saving `.plannet/list.toml` (serde + toml)      |
-
-Each pane owns its own keys, edit state, and rendering. `app.rs` routes each
-key to the focused pane and falls back to the global keys when the pane doesn't
-handle it.
-
-On-disk format is an array of tables; an empty file is an empty list. `notes`
-and `subtasks` are optional, so older files still load:
+File format (`notes` and `subtasks` are optional, so older files still load):
 
 ```toml
 [[task]]
@@ -108,12 +65,8 @@ title = "Add a selection highlight"
 done = true
 ```
 
-[Ratatui]: https://ratatui.rs
-
 ## License
 
-Copyright (c) 2026 Marc Bhopalsingh Software <marcbhopalsingh.software@gmail.com>
+MIT — see [LICENSE](./LICENSE).
 
-This project is licensed under the MIT license ([LICENSE] or <http://opensource.org/licenses/MIT>)
-
-[LICENSE]: ./LICENSE
+[Ratatui]: https://ratatui.rs
