@@ -5,14 +5,14 @@ use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
     layout::Rect,
-    style::{Style, Stylize},
+    style::Style,
     widgets::{Paragraph, Wrap},
 };
 use ratatui_textarea::TextArea;
 use serde::{Deserialize, Serialize};
 
 use crate::app::Outcome;
-use crate::ui::{ACCENT, EDITING, pane_block};
+use crate::ui::{ACCENT, EDITING, empty_state, hint, pane_block};
 
 /// The notes on a single task. Stored as a `[task.notes]` table on disk.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -69,7 +69,7 @@ impl NotesPane {
         }
     }
 
-    /// Paint the live editor when editing, otherwise the saved note (or a dimmed
+    /// Paint the live editor when editing, otherwise the saved note (or a muted
     /// prompt when empty / nothing selected).
     pub fn render(&self, notes: Option<&Notes>, area: Rect, frame: &mut Frame, focused: bool) {
         if let Some(editor) = &self.editor {
@@ -77,20 +77,27 @@ impl NotesPane {
             return;
         }
 
+        let mut block = pane_block(" notes ", focused, ACCENT);
+        if focused && notes.is_some() {
+            block = block.title_bottom(hint(" i:edit "));
+        }
         let widget = match notes {
-            Some(notes) if !notes.is_empty() => {
-                Paragraph::new(notes.body.as_str()).wrap(Wrap { trim: false })
-            }
-            _ => Paragraph::new("No notes yet. Press 'i' to write one.").dim(),
+            Some(notes) if !notes.is_empty() => Paragraph::new(notes.body.as_str())
+                .wrap(Wrap { trim: false })
+                .block(block),
+            Some(_) => empty_state("No notes yet. Press 'i' to write one.", block),
+            None => empty_state("No task selected.", block),
         };
-        frame.render_widget(widget.block(pane_block(" notes ", focused, ACCENT)), area);
+        frame.render_widget(widget, area);
     }
 }
 
-/// A text area seeded with the existing note, in the editing accent.
+/// A text area seeded with the existing note, in the editing accent. The title
+/// and hint say "editing" too, so the mode doesn't rely on colour alone.
 fn editor_for(body: &str) -> TextArea<'static> {
     let mut editor = TextArea::from(body.lines());
-    editor.set_block(pane_block(" notes ", true, EDITING));
+    editor
+        .set_block(pane_block(" notes · editing ", true, EDITING).title_bottom(hint(" esc:save ")));
     // Keep just the block cursor; a highlighted cursor line clashes with the
     // otherwise minimal UI.
     editor.set_cursor_line_style(Style::default());

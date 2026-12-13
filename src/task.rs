@@ -5,8 +5,7 @@ use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
     layout::Rect,
-    style::Stylize,
-    widgets::{ListState, Paragraph},
+    widgets::ListState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -14,7 +13,10 @@ use crate::app::{LineEdit, Outcome, edit_line};
 
 use crate::notes::Notes;
 use crate::subtasks::Subtask;
-use crate::ui::{ACCENT, EDITING, check_row, checklist, clamp_selection, input_row, pane_block};
+use crate::ui::{
+    ACCENT, EDITING, check_row, checklist, clamp_selection, empty_state, hint, input_row,
+    pane_block,
+};
 
 /// A single to-do item, plus the notes and subtasks attached to it.
 ///
@@ -122,18 +124,15 @@ impl TaskListPane {
         };
         let done = tasks.iter().filter(|t| t.done).count();
         let title = format!(" plannet · {}/{} done ", done, tasks.len());
-        let hint = if self.editing.is_some() {
+        let keys = if self.editing.is_some() {
             " enter:save  esc:cancel "
         } else {
             " a:add  e:edit  space:done  n:notes  tab:focus  s:save  q:quit "
         };
-        let block = pane_block(title, focused, accent).title_bottom(hint.gray());
+        let block = pane_block(title, focused, accent).title_bottom(hint(keys));
 
         if tasks.is_empty() {
-            let msg = Paragraph::new("No tasks yet — press 'a' to add one")
-                .centered()
-                .dim()
-                .block(block);
+            let msg = empty_state("No tasks yet. Press 'a' to add one.", block).centered();
             frame.render_widget(msg, area);
             return;
         }
@@ -146,7 +145,7 @@ impl TaskListPane {
                 Some(buffer) if Some(i) == selected => input_row(task.done, buffer),
                 _ => check_row(&task.title, task.done),
             });
-        let list = checklist(items, block, accent);
+        let list = checklist(items, block, focused, accent);
         frame.render_stateful_widget(list, area, &mut self.state);
     }
 }

@@ -4,13 +4,14 @@ use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
     layout::Rect,
-    style::Stylize,
-    widgets::{ListState, Paragraph},
+    widgets::ListState,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::app::{LineEdit, Outcome, edit_line};
-use crate::ui::{ACCENT, check_row, checklist, clamp_selection, input_row, pane_block};
+use crate::ui::{
+    ACCENT, check_row, checklist, clamp_selection, empty_state, hint, input_row, pane_block,
+};
 
 /// A single child item under a task. Kept separate from `Task` so the two can
 /// evolve independently.
@@ -65,15 +66,33 @@ impl SubtasksPane {
         Outcome::Consumed
     }
 
-    /// Paint the checklist, plus a live input row while adding.
-    pub fn render(&mut self, subtasks: &[Subtask], area: Rect, frame: &mut Frame, focused: bool) {
+    /// Paint the checklist, plus a live input row while adding. `subtasks` is
+    /// `None` when no task is selected.
+    pub fn render(
+        &mut self,
+        subtasks: Option<&[Subtask]>,
+        area: Rect,
+        frame: &mut Frame,
+        focused: bool,
+    ) {
+        let mut block = pane_block(" subtasks ", focused, ACCENT);
+        let Some(subtasks) = subtasks else {
+            frame.render_widget(empty_state("No task selected.", block), area);
+            return;
+        };
         clamp_selection(&mut self.state, subtasks.len());
-        let block = pane_block(" subtasks ", focused, ACCENT);
+
+        if focused {
+            let keys = if self.adding.is_some() {
+                " enter:save  esc:cancel "
+            } else {
+                " a:add  space:done "
+            };
+            block = block.title_bottom(hint(keys));
+        }
 
         if subtasks.is_empty() && self.adding.is_none() {
-            let msg = Paragraph::new("No subtasks yet. Press 'a' to add one.")
-                .dim()
-                .block(block);
+            let msg = empty_state("No subtasks yet. Press 'a' to add one.", block);
             frame.render_widget(msg, area);
             return;
         }
@@ -86,7 +105,7 @@ impl SubtasksPane {
                     .as_deref()
                     .map(|buffer| input_row(false, buffer)),
             );
-        let list = checklist(items, block, ACCENT);
+        let list = checklist(items, block, focused, ACCENT);
         frame.render_stateful_widget(list, area, &mut self.state);
     }
 }
