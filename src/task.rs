@@ -7,28 +7,21 @@ use ratatui::{
     layout::Rect,
     widgets::ListState,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::app::{LineEdit, Outcome, edit_line};
 
-use crate::notes::Notes;
 use crate::subtasks::Subtask;
 use crate::ui::{
     ACCENT, EDITING, check_row, checklist, clamp_selection, empty_state, hint, input_row,
     pane_block,
 };
 
-/// A single to-do item, plus the notes and subtasks attached to it.
-///
-/// `notes` and `subtasks` are `#[serde(default)]` so a `list.toml` written
-/// before they existed still loads.
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// A single to-do item, plus the free-form notes and subtasks attached to it.
+#[derive(Debug, Default)]
 pub struct Task {
     pub title: String,
     pub done: bool,
-    #[serde(default)]
-    pub notes: Notes,
-    #[serde(default)]
+    pub notes: String,
     pub subtasks: Vec<Subtask>,
 }
 

@@ -54,7 +54,7 @@ impl App {
             let area = frame
                 .area()
                 .centered(Length(44), Length(lines.len() as u16 + 2));
-            let block = pane_block(" list.toml changed on disk ", true, ACCENT);
+            let block = pane_block(" list.md changed on disk ", true, ACCENT);
             frame.render_widget(Clear, area);
             frame.render_widget(Paragraph::new(lines).block(block), area);
         }
@@ -90,7 +90,7 @@ impl App {
         let [notes_area, subtasks_area] = Layout::vertical([Percentage(50); 2]).areas(side_area);
         let selected = self.tasks_pane.selected().and_then(|i| self.tasks.get(i));
 
-        let notes = selected.map(|t| &t.notes);
+        let notes = selected.map(|t| t.notes.as_str());
         let notes_focused = self.focus == Focus::Notes;
         self.notes_pane
             .render(notes, notes_area, frame, notes_focused);

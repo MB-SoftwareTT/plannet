@@ -70,7 +70,7 @@ pub struct App {
     /// Whether the notes + subtasks column is visible. Toggled with `n`.
     pub(crate) show_notes: bool,
     pub(crate) focus: Focus,
-    /// Where to persist the list (`.plannet/list.toml`).
+    /// Where to persist the list (`.plannet/list.md`).
     path: PathBuf,
     /// The file's contents as we last loaded or saved them, to spot outside edits.
     on_disk: String,
@@ -78,7 +78,7 @@ pub struct App {
     pub(crate) conflict: Option<Conflict>,
 }
 
-/// A save that found `list.toml` changed by someone else, awaiting a decision.
+/// A save that found `list.md` changed by someone else, awaiting a decision.
 pub(crate) struct Conflict {
     /// The save was on the way out (`q`/Ctrl-C), so quit once it's resolved.
     quit: bool,
@@ -238,13 +238,13 @@ mod tests {
             ..Default::default()
         }];
         let on_disk = storage::save(&path, &mine)?;
-        fs::write(&path, "[[task]]\ntitle = \"theirs\"\ndone = false\n")?;
+        fs::write(&path, "- [ ] theirs\n")?;
         Ok(App::new(mine, on_disk, path))
     }
 
     #[test]
     fn quitting_over_a_changed_file_prompts_then_overwrites() -> color_eyre::Result<()> {
-        let mut app = app_with_conflict("tui-tasks-app-overwrite.toml")?;
+        let mut app = app_with_conflict("tui-tasks-app-overwrite.md")?;
 
         assert!(!app.persist(true)?, "must not quit or write yet");
         assert!(fs::read_to_string(&app.path)?.contains("theirs"));
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn reload_takes_the_disk_version() -> color_eyre::Result<()> {
-        let mut app = app_with_conflict("tui-tasks-app-reload.toml")?;
+        let mut app = app_with_conflict("tui-tasks-app-reload.md")?;
 
         assert!(!app.persist(false)?);
         assert!(!app.resolve_conflict(KeyCode::Char('r').into())?);

@@ -6,7 +6,6 @@ use ratatui::{
     layout::Rect,
     widgets::ListState,
 };
-use serde::{Deserialize, Serialize};
 
 use crate::app::{LineEdit, Outcome, edit_line};
 use crate::ui::{
@@ -15,7 +14,7 @@ use crate::ui::{
 
 /// A single child item under a task. Kept separate from `Task` so the two can
 /// evolve independently.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug)]
 pub struct Subtask {
     pub title: String,
     pub done: bool,

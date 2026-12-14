@@ -19,7 +19,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create .plannet/list.toml in the current directory
+    /// Create .plannet/list.md in the current directory
     Init,
     /// Print the version
     Version,
@@ -52,7 +52,7 @@ fn init() -> color_eyre::Result<()> {
 fn run() -> color_eyre::Result<()> {
     let path = storage::tasks_path();
     if !path.exists() {
-        println!("No list.toml found, run plannet init to begin.");
+        println!("No list.md found, run plannet init to begin.");
         return Ok(());
     }
 
