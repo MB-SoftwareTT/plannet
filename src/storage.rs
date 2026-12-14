@@ -1,6 +1,7 @@
 //! Persistence: where the task list lives on disk and how it's (de)serialized.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -37,16 +38,31 @@ pub fn init() -> color_eyre::Result<bool> {
     Ok(true)
 }
 
-/// Read and parse the task list. An empty file yields an empty `Vec`.
-pub fn load(path: &Path) -> color_eyre::Result<Vec<Task>> {
-    let file: TaskFile<Vec<Task>> = toml::from_str(&fs::read_to_string(path)?)?;
-    Ok(file.task)
+/// Read and parse the task list. An empty file yields an empty `Vec`. Also
+/// returns the raw contents, so the caller can later tell if the file changed.
+pub fn load(path: &Path) -> color_eyre::Result<(Vec<Task>, String)> {
+    let contents = fs::read_to_string(path)?;
+    let file: TaskFile<Vec<Task>> = toml::from_str(&contents)?;
+    Ok((file.task, contents))
 }
 
-/// Write the task list to `path`, replacing any existing file.
-pub fn save(path: &Path, tasks: &[Task]) -> color_eyre::Result<()> {
-    fs::write(path, toml::to_string(&TaskFile { task: tasks })?)?;
-    Ok(())
+/// Write the task list to `path` atomically and return what was written. We
+/// write a temp file beside it, flush it to disk, then rename it over `path`, so
+/// a crash leaves either the old list or the new one, never half of one.
+pub fn save(path: &Path, tasks: &[Task]) -> color_eyre::Result<String> {
+    let contents = toml::to_string(&TaskFile { task: tasks })?;
+    let tmp = path.with_extension("toml.tmp");
+    let mut file = fs::File::create(&tmp)?;
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()?;
+    fs::rename(&tmp, path)?;
+    Ok(contents)
+}
+
+/// Whether the file no longer matches `contents` (what we last loaded or saved),
+/// e.g. an editor or agent wrote to it. A missing or unreadable file counts.
+pub fn changed_on_disk(path: &Path, contents: &str) -> bool {
+    !fs::read_to_string(path).is_ok_and(|now| now == contents)
 }
 
 #[cfg(test)]
@@ -78,7 +94,7 @@ mod tests {
             },
         ];
         save(&path, &tasks)?;
-        let loaded = load(&path)?;
+        let (loaded, _) = load(&path)?;
 
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].title, "first");
@@ -100,7 +116,7 @@ mod tests {
         let path = std::env::temp_dir().join("tui-tasks-storage-legacy.toml");
         fs::write(&path, "[[task]]\ntitle = \"old\"\ndone = false\n")?;
 
-        let loaded = load(&path)?;
+        let (loaded, _) = load(&path)?;
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].title, "old");
         assert!(loaded[0].notes.body.is_empty());
@@ -129,7 +145,7 @@ done = true
 "#,
         )?;
 
-        let loaded = load(&path)?;
+        let (loaded, _) = load(&path)?;
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].notes.body, "Start with a plain List widget.");
         assert_eq!(loaded[0].subtasks[0].title, "Add a selection highlight");
@@ -144,9 +160,42 @@ done = true
         let path = std::env::temp_dir().join("tui-tasks-storage-empty.toml");
         fs::write(&path, "")?;
 
-        assert!(load(&path)?.is_empty());
+        assert!(load(&path)?.0.is_empty());
 
         fs::remove_file(&path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn save_is_atomic_and_round_trips() -> color_eyre::Result<()> {
+        let path = std::env::temp_dir().join("tui-tasks-storage-atomic.toml");
+        let tasks = vec![Task {
+            title: "one".into(),
+            ..Default::default()
+        }];
+
+        let written = save(&path, &tasks)?;
+
+        assert!(!path.with_extension("toml.tmp").exists());
+        let (loaded, contents) = load(&path)?;
+        assert_eq!(loaded[0].title, "one");
+        assert_eq!(contents, written);
+
+        fs::remove_file(&path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn detects_changes_on_disk() -> color_eyre::Result<()> {
+        let path = std::env::temp_dir().join("tui-tasks-storage-changed.toml");
+        let ours = save(&path, &[])?;
+        assert!(!changed_on_disk(&path, &ours));
+
+        fs::write(&path, "[[task]]\ntitle = \"theirs\"\ndone = false\n")?;
+        assert!(changed_on_disk(&path, &ours));
+
+        fs::remove_file(&path)?;
+        assert!(changed_on_disk(&path, &ours));
         Ok(())
     }
 }

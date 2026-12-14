@@ -29,6 +29,10 @@ right.
 While typing a title, `enter` saves and `esc` cancels. In notes, `enter` adds a
 newline and `esc` saves. To delete a task, clear its title and press `enter`.
 
+Saves are atomic. If `list.toml` was changed by something else (an editor, an
+agent) since plannet loaded it, saving asks first: `r` reloads the file
+(dropping your changes), `o` overwrites it, `esc` goes back without saving.
+
 plannet uses your terminal's own colour palette, so it follows light and dark
 themes. Set `NO_COLOR=1` to turn colours off. Focus, edit mode and done items
 stay readable through bold, dim, labels and glyphs.

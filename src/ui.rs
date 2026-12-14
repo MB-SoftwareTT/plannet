@@ -3,10 +3,13 @@
 
 use ratatui::{
     Frame,
-    layout::{Constraint::Percentage, Layout, Margin},
+    layout::{
+        Constraint::{Length, Percentage},
+        Layout, Margin,
+    },
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, BorderType, List, ListItem, ListState, Padding, Paragraph, Wrap},
+    widgets::{Block, BorderType, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap},
 };
 
 use crate::app::{App, Focus};
@@ -33,8 +36,32 @@ const INSET_MIN_WIDTH: u16 = 60;
 const INSET_MIN_HEIGHT: u16 = 16;
 
 impl App {
-    /// Carve the screen into panes and hand each its rectangle to draw into.
+    /// Draw the panes, plus the "changed on disk" prompt on top when it's up.
     pub(crate) fn draw(&mut self, frame: &mut Frame) {
+        self.draw_panes(frame);
+        if let Some(conflict) = &self.conflict {
+            let mut lines = vec![
+                Line::from("r: reload (discard my changes)"),
+                Line::from("o: overwrite with mine"),
+                Line::from("esc: cancel"),
+            ];
+            if conflict.reload_failed {
+                lines.push(Line::styled(
+                    "reload failed: file missing or invalid",
+                    MUTED,
+                ));
+            }
+            let area = frame
+                .area()
+                .centered(Length(44), Length(lines.len() as u16 + 2));
+            let block = pane_block(" list.toml changed on disk ", true, ACCENT);
+            frame.render_widget(Clear, area);
+            frame.render_widget(Paragraph::new(lines).block(block), area);
+        }
+    }
+
+    /// Carve the screen into panes and hand each its rectangle to draw into.
+    fn draw_panes(&mut self, frame: &mut Frame) {
         // Inset from the screen edge so the panel reads as a floating window,
         // unless the terminal is too small to spare the room.
         let screen = frame.area();

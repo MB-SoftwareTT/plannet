@@ -72,11 +72,23 @@ pub struct App {
     pub(crate) focus: Focus,
     /// Where to persist the list (`.plannet/list.toml`).
     path: PathBuf,
+    /// The file's contents as we last loaded or saved them, to spot outside edits.
+    on_disk: String,
+    /// Set while the "changed on disk" prompt is showing.
+    pub(crate) conflict: Option<Conflict>,
+}
+
+/// A save that found `list.toml` changed by someone else, awaiting a decision.
+pub(crate) struct Conflict {
+    /// The save was on the way out (`q`/Ctrl-C), so quit once it's resolved.
+    quit: bool,
+    /// `r` couldn't read the file (gone or invalid); shown in the prompt.
+    pub(crate) reload_failed: bool,
 }
 
 impl App {
     /// Build the app from tasks loaded off disk and the path they came from.
-    pub fn new(tasks: Vec<Task>, path: PathBuf) -> Self {
+    pub fn new(tasks: Vec<Task>, on_disk: String, path: PathBuf) -> Self {
         Self {
             tasks,
             tasks_pane: TaskListPane::default(),
@@ -85,6 +97,8 @@ impl App {
             show_notes: true,
             focus: Focus::List,
             path,
+            on_disk,
+            conflict: None,
         }
     }
 
@@ -101,10 +115,19 @@ impl App {
             if key.kind != KeyEventKind::Press {
                 continue;
             }
+            if self.conflict.is_some() {
+                if self.resolve_conflict(key)? {
+                    return Ok(());
+                }
+                continue;
+            }
             // In raw mode Ctrl-C isn't a SIGINT, just a key. Check it before
             // routing so it quits even mid-edit.
             if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-                return self.persist();
+                if self.persist(true)? {
+                    return Ok(());
+                }
+                continue;
             }
 
             let selected = self.tasks_pane.selected();
@@ -125,8 +148,11 @@ impl App {
             }
 
             match key.code {
-                KeyCode::Char('q') => return self.persist(),
-                KeyCode::Char('s') => self.persist()?,
+                // A save conflict opens the prompt instead of quitting.
+                KeyCode::Char('q') if self.persist(true)? => return Ok(()),
+                KeyCode::Char('s') => {
+                    self.persist(false)?;
+                }
                 KeyCode::Char('n') => {
                     self.show_notes = !self.show_notes;
                     // A hidden pane can't hold focus.
@@ -140,15 +166,112 @@ impl App {
         }
     }
 
-    /// Write the list to disk. A task still being added is discarded rather than
-    /// saved blank, and a note being typed is committed so it's never lost.
-    fn persist(&mut self) -> color_eyre::Result<()> {
+    /// Save the list, returning whether to quit (`quit` and the save went
+    /// through). A task still being added is discarded rather than saved blank,
+    /// and a note being typed is committed so it's never lost. If someone else
+    /// changed the file, nothing is written; the conflict prompt asks instead.
+    fn persist(&mut self, quit: bool) -> color_eyre::Result<bool> {
         self.tasks_pane.cancel_edit(&mut self.tasks);
         let task = self
             .tasks_pane
             .selected()
             .and_then(|i| self.tasks.get_mut(i));
         self.notes_pane.commit(task.map(|t| &mut t.notes));
-        storage::save(&self.path, &self.tasks)
+        if storage::changed_on_disk(&self.path, &self.on_disk) {
+            self.conflict = Some(Conflict {
+                quit,
+                reload_failed: false,
+            });
+            return Ok(false);
+        }
+        self.write()?;
+        Ok(quit)
+    }
+
+    fn write(&mut self) -> color_eyre::Result<()> {
+        self.on_disk = storage::save(&self.path, &self.tasks)?;
+        Ok(())
+    }
+
+    /// Keys for the conflict prompt; returns whether to quit. `r` takes the disk
+    /// version, `o` writes ours, `esc` goes back unsaved (cancelling a quit).
+    /// Every other key, Ctrl-C included, is ignored so nothing is lost by accident.
+    fn resolve_conflict(&mut self, key: KeyEvent) -> color_eyre::Result<bool> {
+        let Some(conflict) = &mut self.conflict else {
+            return Ok(false);
+        };
+        let quit = conflict.quit;
+        match key.code {
+            KeyCode::Char('r') => match storage::load(&self.path) {
+                Ok((tasks, on_disk)) => {
+                    // Fresh panes: old selections and edits may not fit the new list.
+                    let show_notes = self.show_notes;
+                    *self = App::new(tasks, on_disk, self.path.clone());
+                    self.show_notes = show_notes;
+                    return Ok(quit);
+                }
+                Err(_) => conflict.reload_failed = true,
+            },
+            KeyCode::Char('o') => {
+                self.write()?;
+                self.conflict = None;
+                return Ok(quit);
+            }
+            KeyCode::Esc => self.conflict = None,
+            _ => {}
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    /// An app holding one task "mine", whose file was since rewritten as "theirs".
+    fn app_with_conflict(name: &str) -> color_eyre::Result<App> {
+        let path = std::env::temp_dir().join(name);
+        let mine = vec![Task {
+            title: "mine".into(),
+            ..Default::default()
+        }];
+        let on_disk = storage::save(&path, &mine)?;
+        fs::write(&path, "[[task]]\ntitle = \"theirs\"\ndone = false\n")?;
+        Ok(App::new(mine, on_disk, path))
+    }
+
+    #[test]
+    fn quitting_over_a_changed_file_prompts_then_overwrites() -> color_eyre::Result<()> {
+        let mut app = app_with_conflict("tui-tasks-app-overwrite.toml")?;
+
+        assert!(!app.persist(true)?, "must not quit or write yet");
+        assert!(fs::read_to_string(&app.path)?.contains("theirs"));
+        assert!(app.conflict.is_some());
+
+        assert!(
+            app.resolve_conflict(KeyCode::Char('o').into())?,
+            "o then quits"
+        );
+        assert!(fs::read_to_string(&app.path)?.contains("mine"));
+
+        fs::remove_file(&app.path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn reload_takes_the_disk_version() -> color_eyre::Result<()> {
+        let mut app = app_with_conflict("tui-tasks-app-reload.toml")?;
+
+        assert!(!app.persist(false)?);
+        assert!(!app.resolve_conflict(KeyCode::Char('r').into())?);
+        assert_eq!(app.tasks[0].title, "theirs");
+        assert!(app.conflict.is_none());
+        assert!(!app.persist(false)?, "disk now matches, so a plain save");
+        assert!(app.conflict.is_none());
+
+        fs::remove_file(&app.path)?;
+        Ok(())
     }
 }

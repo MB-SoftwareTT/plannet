@@ -56,7 +56,8 @@ fn run() -> color_eyre::Result<()> {
         return Ok(());
     }
 
-    let mut app = App::new(storage::load(&path)?, path);
+    let (tasks, on_disk) = storage::load(&path)?;
+    let mut app = App::new(tasks, on_disk, path);
     // Sets up raw mode + the alternate screen and restores them even on panic.
     ratatui::run(|terminal| app.run(terminal))
 }
